@@ -21,3 +21,42 @@ jobs:
     uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-ci.yml@c6f8e4c704af2222d8287607ee4ac3918f162457
     with:
       host_ref: main
+
+  postgres:
+    name: Isolated PostgreSQL 16 integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      KNOWLEDGE_SUITE_TEST_IMAGE: knowledge-suite-test:local
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: bytedance/deer-flow
+          ref: 55576b21875ea9733d9c86b332d6d25b998574b9
+          path: host
+          persist-credentials: false
+          sparse-checkout: backend
+      - uses: astral-sh/setup-uv@v7
+      - name: Build extension wheel
+        run: uv build --python 3.12 --wheel --out-dir dist
+      - name: Prepare the disposable test image
+        run: |
+          docker pull postgres:16
+          docker build -t "$KNOWLEDGE_SUITE_TEST_IMAGE" -f - . <<'DOCKERFILE'
+          FROM python:3.12-slim
+          COPY --from=ghcr.io/astral-sh/uv:0.9.18 /uv /usr/local/bin/uv
+          WORKDIR /app/backend
+          COPY host/backend/ ./
+          COPY dist/*.whl /tmp/dist/
+          RUN uv venv .venv && \
+              uv export --locked --no-dev --no-emit-workspace --no-hashes --format requirements-txt | grep '^mcp==' > /tmp/constraints.txt && \
+              wheel=$(find /tmp/dist -name '*.whl' -print -quit) && \
+              uv pip install --constraint /tmp/constraints.txt ./packages/extension-api ./packages/harness "${wheel}[dev]"
+          DOCKERFILE
+      - name: Test installed wheel against a private PostgreSQL database
+        run: bash tests/run-isolated.sh dist/*.whl
+      - name: Test browser modules
+        run: node --test tests/browser/*.test.mjs
